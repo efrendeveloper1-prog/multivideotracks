@@ -1,8 +1,14 @@
 "use client";
 import React, { createContext, useContext, useRef, useState, useEffect, useCallback } from 'react';
-import JSZip from 'jszip';
 import { analyzeAudio, AudioAnalysis } from '@/utils/audioAnalysis';
 import { performExportMixToMp3 } from '@/utils/exportMix';
+import {
+    extractMultitrackArchive,
+    isRarFile,
+    stripArchiveExtension,
+    stripAudioExtension,
+} from '@/utils/archiveExtractor';
+import { decodeAudioFile } from '@/utils/audioDecoder';
 
 
 // Types
@@ -453,7 +459,7 @@ export const AudioEngineProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const addTrack = useCallback(async (file: File, name: string) => {
         if (!audioContextRef.current) return;
         try {
-            const buf = await audioContextRef.current.decodeAudioData(await file.arrayBuffer());
+            const buf = await decodeAudioFile(audioContextRef.current, file);
             const track: Track = { id: crypto.randomUUID(), name, file, buffer: buf, volume: 1, pan: name.toLowerCase().match(/click|guia|cue|guide/) ? -1 : 1, muted: false, soloed: false, color: getTrackColor(name) };
             setTracks(prev => sortTracks([...prev, track])); setDuration(prev => Math.max(prev, buf.duration));
             if (!songAnalysisRef.current) analyzeAudio(buf).then(setSongAnalysis).catch(() => {});
@@ -1176,8 +1182,9 @@ export const AudioEngineProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (!audioContextRef.current) return s;
         const nt: Track[] = []; let nd = 0; setLoadingProgress(0);
         for (const f of s.stemFiles) {
-            const buf = await audioContextRef.current.decodeAudioData(await f.arrayBuffer());
-            const name = f.name.replace(/\.(wav|mp3)$/i, '');
+            const name = stripAudioExtension(f.name);
+            setUploadMessage(`Decodificando ${name}...`);
+            const buf = await decodeAudioFile(audioContextRef.current, f);
             
             let vol = 1; let pan = name.toLowerCase().match(/click|guia|cue|guide/) ? -1 : 1;
             let mute = false; let solo = false;
@@ -1855,39 +1862,46 @@ export const AudioEngineProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }, []);
 
     const processZipFile = async (file: File) => {
-        setIsUploading(true); setUploadMessage('Extrayendo ZIP...');
-        const zip = new JSZip(), contents = await zip.loadAsync(file), stems: File[] = []; let vid: File | undefined;
-        const ps: Promise<void>[] = [];
-        contents.forEach((path, entry) => {
-            if (entry.dir) return;
-            if (path.match(/\.(wav|mp3)$/i)) ps.push(entry.async('blob').then(b => { stems.push(new File([b], path.split('/').pop() || 't', { type: 'audio/mpeg' })); }));
-            else if (path.match(/\.(mp4|mov|webm|avi)$/i)) ps.push(entry.async('blob').then(b => { vid = new File([b], path.split('/').pop() || 'v', { type: 'video/mp4' }); }));
-        });
-        await Promise.all(ps);
-        
-        const title = file.name.replace('.zip','');
-        const existingSong = playlistRef.current?.find(s => s.title.toLowerCase() === title.toLowerCase());
-        
-        let newSongData: Song = { 
-            id: existingSong ? existingSong.id : crypto.randomUUID(), 
-            title: existingSong ? existingSong.title : title, 
-            artist: existingSong?.artist || '', 
-            key: existingSong?.key || '', 
-            bpm: existingSong?.bpm || 0, 
-            stemFiles: stems, 
-            videoFile: vid 
-        };
+        const archiveLabel = isRarFile(file.name) ? 'RAR' : 'ZIP';
+        setIsUploading(true);
+        setUploadMessage(`Extrayendo ${archiveLabel}...`);
+        try {
+            const { stemFiles: stems, videoFile: vid } = await extractMultitrackArchive(file);
 
-        const song = await prepareSongCache(newSongData, existingSong);
-        
-        if (existingSong) {
-            updateSongInPlaylist(song.id, song);
-        } else {
-            addSongToPlaylist(song);
+            if (stems.length === 0 && !vid) {
+                alert('No se encontraron archivos de audio (.wav, .mp3, .m4a) o video compatibles dentro del archivo comprimido.');
+                return;
+            }
+
+            const title = stripArchiveExtension(file.name);
+            const existingSong = playlistRef.current?.find(s => s.title.toLowerCase() === title.toLowerCase());
+
+            let newSongData: Song = {
+                id: existingSong ? existingSong.id : crypto.randomUUID(),
+                title: existingSong ? existingSong.title : title,
+                artist: existingSong?.artist || '',
+                key: existingSong?.key || '',
+                bpm: existingSong?.bpm || 0,
+                stemFiles: stems,
+                videoFile: vid
+            };
+
+            const song = await prepareSongCache(newSongData, existingSong);
+
+            if (existingSong) {
+                updateSongInPlaylist(song.id, song);
+            } else {
+                addSongToPlaylist(song);
+            }
+
+            loadPreparedSong(song);
+        } catch (error: any) {
+            console.error(`Error al procesar el archivo ${archiveLabel}:`, error);
+            alert(error?.message || `Error al leer el archivo ${archiveLabel}.`);
+        } finally {
+            setIsUploading(false);
+            setLoadingProgress(null);
         }
-        
-        loadPreparedSong(song); 
-        setIsUploading(false);
     };
 
     return (

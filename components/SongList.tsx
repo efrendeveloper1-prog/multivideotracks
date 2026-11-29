@@ -1,8 +1,12 @@
 'use client';
 
 import React, { useCallback, useRef } from 'react';
-import JSZip from 'jszip';
 import { useAudioEngine, Song } from '@/hooks/useAudioEngine';
+import {
+    extractMultitrackArchive,
+    isArchiveFile,
+    stripArchiveExtension,
+} from '@/utils/archiveExtractor';
 
 export const SongList: React.FC = () => {
     const {
@@ -85,7 +89,7 @@ export const SongList: React.FC = () => {
 
         for (const file of files) {
             const extension = file.name.split('.').pop()?.toLowerCase();
-            if (extension === 'zip') {
+            if (isArchiveFile(file.name)) {
                 await processZipFile(file);
             } else if (['mp4', 'mov', 'webm', 'avi'].includes(extension || '')) {
                 await processVideoFile(file);
@@ -101,20 +105,23 @@ export const SongList: React.FC = () => {
 
             const filesToProcess: File[] = [];
             for await (const entry of dirHandle.values()) {
-                if (entry.kind === 'file' && entry.name.match(/\.(zip)$/i)) {
+                if (entry.kind === 'file' && isArchiveFile(entry.name)) {
                     filesToProcess.push(await entry.getFile());
                 }
             }
 
             const missingSongs = playlist.filter(s => s.isPlaceholder);
+
+            const findMatchingArchive = (title: string) =>
+                filesToProcess.find(f => stripArchiveExtension(f.name).toLowerCase() === title.toLowerCase());
             
-            // Mark all missing songs as 'searching' initially (or 'not_found' if ZIP isn't there)
+            // Mark all missing songs as 'pending' initially (or 'not_found' if archive isn't there)
             setPlaylist(prev => prev.map(s => {
                 if (s.isPlaceholder) {
-                    const hasZip = filesToProcess.some(f => f.name.toLowerCase() === `${s.title.toLowerCase()}.zip`);
+                    const hasArchive = !!findMatchingArchive(s.title);
                     return {
                         ...s,
-                        locateStatus: hasZip ? 'pending' : 'not_found',
+                        locateStatus: hasArchive ? 'pending' : 'not_found',
                         locateProgress: 0
                     };
                 }
@@ -122,53 +129,16 @@ export const SongList: React.FC = () => {
             }));
 
             for (const missingSong of missingSongs) {
-                const matchingZip = filesToProcess.find(f => f.name.toLowerCase() === `${missingSong.title.toLowerCase()}.zip`);
-                if (!matchingZip) continue;
+                const matchingArchive = findMatchingArchive(missingSong.title);
+                if (!matchingArchive) continue;
 
                 // Mark as unzipping
                 setPlaylist(prev => prev.map(s => s.id === missingSong.id ? { ...s, locateStatus: 'unzipping', locateProgress: 0 } : s));
 
-                const zip = new JSZip();
-                const contents = await zip.loadAsync(matchingZip);
-                
-                const stemFiles: File[] = [];
-                let videoFile: File | undefined;
-                const promises: Promise<void>[] = [];
-
-                // Filter files inside ZIP to extract
-                const entriesToExtract = Object.keys(contents.files).filter(relativePath => {
-                    const fileEntry = contents.files[relativePath];
-                    return !fileEntry.dir && !!relativePath.match(/\.(wav|mp3|mp4|mov|webm|avi)$/i);
-                });
-                const totalFiles = entriesToExtract.length;
-                let completedFilesCount = 0;
-
-                const updateUnzipProgress = () => {
-                    completedFilesCount++;
-                    const progress = totalFiles > 0 ? Math.round((completedFilesCount / totalFiles) * 40) : 40;
+                const { stemFiles, videoFile } = await extractMultitrackArchive(matchingArchive, (pct) => {
+                    const progress = Math.round(pct * 0.4);
                     setPlaylist(prev => prev.map(s => s.id === missingSong.id ? { ...s, locateStatus: 'unzipping', locateProgress: progress } : s));
-                };
-
-                for (const relativePath of entriesToExtract) {
-                    const fileEntry = contents.files[relativePath];
-                    if (relativePath.match(/\.(wav|mp3)$/i)) {
-                        promises.push(
-                            fileEntry.async('blob').then(blob => {
-                                stemFiles.push(new File([blob], relativePath.split('/').pop() || 'track', { type: blob.type || 'audio/mpeg' }));
-                                updateUnzipProgress();
-                            })
-                        );
-                    } else if (relativePath.match(/\.(mp4|mov|webm|avi)$/i)) {
-                        promises.push(
-                            fileEntry.async('blob').then(blob => {
-                                videoFile = new File([blob], relativePath.split('/').pop() || 'video', { type: blob.type || 'video/mp4' });
-                                updateUnzipProgress();
-                            })
-                        );
-                    }
-                }
-
-                await Promise.all(promises);
+                });
 
                 // Prepare cache (decoding + audio analysis)
                 let updatedSong: Song = { 
@@ -251,7 +221,7 @@ export const SongList: React.FC = () => {
                             </svg>
                         </div>
                         <span className="text-sm font-bold text-white uppercase tracking-wider">Suelta para cargar</span>
-                        <span className="text-[11px] text-gray-400 font-medium">Archivos ZIP o Video</span>
+                        <span className="text-[11px] text-gray-400 font-medium">Archivos ZIP, RAR o Video</span>
                     </div>
                 </div>
             )}
@@ -285,17 +255,17 @@ export const SongList: React.FC = () => {
 
                     <div className="w-[1px] h-4 bg-gray-600 mx-1"></div>
 
-                    {/* Add Multitrack ZIP */}
+                    {/* Add Multitrack ZIP/RAR */}
                     <button
                         onClick={() => zipInputRef.current?.click()}
                         className="p-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors"
-                        title="Agregar multitrack (ZIP)"
+                        title="Agregar multitrack (ZIP / RAR)"
                     >
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
                             <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" />
                         </svg>
                     </button>
-                    <input id="zip-upload-input" ref={zipInputRef} type="file" accept=".zip" onChange={handleAddMultitrack} className="hidden" />
+                    <input id="zip-upload-input" ref={zipInputRef} type="file" accept=".zip,.rar" onChange={handleAddMultitrack} className="hidden" />
 
                     {/* Add Video */}
                     <button
@@ -349,7 +319,7 @@ export const SongList: React.FC = () => {
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-8 h-8 mb-2 text-gray-700">
                             <path strokeLinecap="round" strokeLinejoin="round" d="M9 9l10.5-3m0 6.553v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 11-.99-3.467l2.31-.66a2.25 2.25 0 001.632-2.163zm0 0V2.25L9 5.25v10.303m0 0v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 11-.99-3.467l2.31-.66A2.25 2.25 0 009 15.553z" />
                         </svg>
-                        <p className="text-[11px] text-center">Carga un ZIP con stems para agregar canciones al playlist</p>
+                        <p className="text-[11px] text-center">Carga un ZIP o RAR con stems para agregar canciones al playlist</p>
                     </div>
                 ) : (
                     localPlaylist.map((song, index) => (
@@ -365,7 +335,7 @@ export const SongList: React.FC = () => {
                                     if (song.locateStatus && song.locateStatus !== 'not_found') {
                                         return;
                                     }
-                                    alert(`Sube el archivo ZIP de "${song.title}" (mismo nombre) para cargarlo.`);
+                                    alert(`Sube el archivo ZIP o RAR de "${song.title}" (mismo nombre) para cargarlo.`);
                                     return;
                                 }
                                 await loadSong(song.id);
@@ -410,10 +380,10 @@ export const SongList: React.FC = () => {
                                         song.locateStatus ? (
                                             <div className="flex flex-col gap-1 mt-1">
                                                 <div className="flex items-center justify-between text-[10px] font-medium">
-                                                    {song.locateStatus === 'pending' && <span className="text-yellow-400">🔍 Buscando ZIP...</span>}
-                                                    {song.locateStatus === 'unzipping' && <span className="text-blue-400">📦 Extrayendo ZIP...</span>}
+                                                    {song.locateStatus === 'pending' && <span className="text-yellow-400">🔍 Buscando ZIP/RAR...</span>}
+                                                    {song.locateStatus === 'unzipping' && <span className="text-blue-400">📦 Extrayendo archivo...</span>}
                                                     {song.locateStatus === 'decoding' && <span className="text-purple-400 animate-pulse font-semibold">⚙️ Decodificando...</span>}
-                                                    {song.locateStatus === 'not_found' && <span className="text-red-400 font-medium">❌ ZIP no encontrado</span>}
+                                                    {song.locateStatus === 'not_found' && <span className="text-red-400 font-medium">❌ Archivo no encontrado</span>}
                                                     {song.locateProgress !== undefined && song.locateProgress > 0 && (
                                                         <span className="text-green-400 font-bold ml-1">{song.locateProgress}%</span>
                                                     )}
@@ -428,7 +398,7 @@ export const SongList: React.FC = () => {
                                                 )}
                                             </div>
                                         ) : (
-                                            <span className="text-orange-400">⚠️ Falta archivo ZIP</span>
+                                            <span className="text-orange-400">⚠️ Falta archivo ZIP/RAR</span>
                                         )
                                     ) : (
                                         <>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAudioEngine } from '@/hooks/useAudioEngine';
+import { isArchiveFile } from '@/utils/archiveExtractor';
 import { MixerChannel } from './MixerChannel';
 
 export const MixerBoard: React.FC = () => {
@@ -39,12 +40,12 @@ export const MixerBoard: React.FC = () => {
         const files = Array.from(e.dataTransfer.files);
         if (files.length === 0) return;
 
-        // Process first zip or first video found
-        const zipFile = files.find(f => f.name.toLowerCase().endsWith('.zip'));
+        // Process first archive (zip/rar) or first video found
+        const archiveFile = files.find(f => isArchiveFile(f.name));
         const videoFile = files.find(f => f.name.toLowerCase().match(/\.(mp4|mov|webm|avi)$/i));
 
-        if (zipFile) {
-            await processZipFile(zipFile);
+        if (archiveFile) {
+            await processZipFile(archiveFile);
         } else if (videoFile) {
             await processVideoFile(videoFile);
         }
@@ -72,7 +73,7 @@ export const MixerBoard: React.FC = () => {
                                 {isDragging ? '¡Suéltalo aquí!' : 'Carga un multitrack'}
                             </h3>
                             <p className="text-sm text-gray-500 mb-6">
-                                Arrastra un archivo ZIP o Video directamente aquí
+                                Arrastra un archivo ZIP, RAR o Video directamente aquí
                             </p>
                         </div>
 

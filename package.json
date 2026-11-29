@@ -9,6 +9,8 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
     "@google/generative-ai": "^0.24.1",
     "@soundtouchjs/audio-worklet": "^1.0.10",
     "@soundtouchjs/core": "^1.0.10",
@@ -17,6 +19,7 @@
     "@twick/timeline": "latest",
     "jszip": "^3.10.1",
     "next": "14.2.3",
+    "node-unrar-js": "^2.0.2",
     "react": "^18",
     "react-dom": "^18",
     "react-resizable-panels": "^4.7.5",
